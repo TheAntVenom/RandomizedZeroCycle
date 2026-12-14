@@ -1,16 +1,23 @@
 package com.rzc.mixin;
 
+import com.rzc.command.Messages;
 import com.rzc.config.Config;
-import com.rzc.util.DragonState;
-import com.rzc.util.NodeMarkerRenderer;
+import com.rzc.dragon.FirstNode;
+import com.rzc.dragon.RzcDragon;
+import com.rzc.marker.NodeMarker;
+import net.minecraft.entity.EntityType;
+import net.minecraft.entity.ai.pathing.PathNode;
 import net.minecraft.entity.boss.dragon.EnderDragonEntity;
+import net.minecraft.entity.boss.dragon.phase.PhaseManager;
+import net.minecraft.entity.boss.dragon.phase.PhaseType;
 import net.minecraft.entity.damage.DamageSource;
-import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.entity.mob.MobEntity;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.world.ServerWorld;
-import net.minecraft.text.LiteralText;
-import net.minecraft.util.Formatting;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -18,90 +25,106 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(EnderDragonEntity.class)
-public abstract class EnderDragonEntityMixin {
+public abstract class EnderDragonEntityMixin extends MobEntity implements RzcDragon {
+
+    @Unique private static final String NBT_KEY = "rzc";
+    /** Dragons older than this are already mid-fight and must not be moved. */
+    @Unique private static final int JUST_SPAWNED_TICKS = 5;
+
+    /** A quarter of a second, so the death message lands below a practice map's own message. */
+    @Unique private static final int DEATH_MESSAGE_DELAY = 5;
+
+    @Shadow @Final private PathNode[] pathNodes;
+    @Shadow @Final private PhaseManager phaseManager;
+
+    @Unique private FirstNode rzc$firstNode;
+    /** Ticks until the death message is sent, or 0 if none is waiting. */
+    @Unique private int rzc$deathMessageTimer;
+    @Unique private final NodeMarker rzc$marker = new NodeMarker();
+
+    protected EnderDragonEntityMixin(EntityType<? extends MobEntity> type, World world) {
+        super(type, world);
+    }
+
+    @Override
+    public FirstNode rzc$getFirstNode() {
+        return this.rzc$firstNode;
+    }
+
+    @Override
+    public void rzc$setFirstNode(FirstNode node) {
+        this.rzc$firstNode = node;
+    }
+
+    @Override
+    public PathNode[] rzc$getPathNodes() {
+        return this.pathNodes;
+    }
+
+    /**
+     * EnderDragonFightMixin sets the height of dragons the game spawns. This covers the ones that practice
+     * maps and datapacks summon, before the dragon's first tick lays out its body from its height.
+     */
+    @Inject(method = "tickMovement", at = @At("HEAD"))
+    private void rzc$moveSummonedDragonToSpawnHeight(CallbackInfo ci) {
+        if (!this.world.isClient && this.rzc$firstNode == null && this.age < JUST_SPAWNED_TICKS
+            && this.phaseManager.getCurrent().getType() == PhaseType.HOLDING_PATTERN) {
+            this.refreshPositionAndAngles(this.getX(), Config.get().spawnHeight, this.getZ(), this.yaw, this.pitch);
+        }
+    }
+
+    @Inject(method = "tickMovement", at = @At("TAIL"))
+    private void rzc$updateMarker(CallbackInfo ci) {
+        if (!this.world.isClient) {
+            boolean fighting = !this.isDead() && this.phaseManager.getCurrent().getType() != PhaseType.DYING;
+            this.rzc$marker.update((ServerWorld) this.world, fighting ? this.rzc$firstNode : null);
+        }
+    }
+
+    /** Covers /kill and other ways for the dragon to vanish without dying. */
+    @Override
+    public void remove() {
+        super.remove();
+        if (!this.world.isClient) {
+            this.rzc$marker.update((ServerWorld) this.world, null);
+            if (this.rzc$deathMessageTimer > 0) {
+                this.rzc$deathMessageTimer = 0;
+                this.rzc$sendDeathMessage();
+            }
+        }
+    }
+
+    /** Runs as the killing blow lands, before the death animation. */
+    @Inject(method = "parentDamage", at = @At("RETURN"))
+    private void rzc$scheduleDeathMessage(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
+        if (cir.getReturnValue() && this.isDead() && this.rzc$firstNode != null && Config.get().deathMsg) {
+            this.rzc$deathMessageTimer = DEATH_MESSAGE_DELAY;
+        }
+    }
+
+    @Inject(method = "tickMovement", at = @At("TAIL"))
+    private void rzc$tickDeathMessage(CallbackInfo ci) {
+        if (this.rzc$deathMessageTimer > 0 && --this.rzc$deathMessageTimer == 0) {
+            this.rzc$sendDeathMessage();
+        }
+    }
 
     @Unique
-    private boolean rzc$hasSentDeathMsg = false;
+    private void rzc$sendDeathMessage() {
+        Messages.broadcast((ServerWorld) this.world, Messages.death(this.rzc$firstNode));
+    }
 
-    // Ticks every tick while the dragon is active to keep the particle line continuously visible
-    @Inject(method = "tickMovement", at = @At("HEAD"))
-    private void rzc$renderContinuousMarker(CallbackInfo ci) {
-        EnderDragonEntity dragon = (EnderDragonEntity) (Object) this;
-
-        if (Config.nodeMarker && !dragon.getEntityWorld().isClient && dragon.isAlive() && DragonState.isTargetValid()) {
-            Vec3d activeTarget = new Vec3d(DragonState.lastTargetX, DragonState.lastTargetY, DragonState.lastTargetZ);
-            NodeMarkerRenderer.tickMarker((ServerWorld) dragon.getEntityWorld(), activeTarget);
+    @Inject(method = "writeCustomDataToTag", at = @At("TAIL"))
+    private void rzc$save(CompoundTag tag, CallbackInfo ci) {
+        if (this.rzc$firstNode != null) {
+            tag.put(NBT_KEY, this.rzc$firstNode.toTag());
         }
     }
 
-    // Clears the target marker as soon as the dragon enters its death sequence animation
-    @Inject(method = "updatePostDeath", at = @At("HEAD"))
-    private void rzc$clearMarkerOnDeathSequence(CallbackInfo ci) {
-        DragonState.hasTarget = false;
-    }
-
-    // Fires instantly on the final lethal blow tick
-    @Inject(method = "parentDamage", at = @At("RETURN"))
-    private void rzc$onParentDamage(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
-        EnderDragonEntity dragon = (EnderDragonEntity) (Object) this;
-
-        // Reset state if health is restored above 0 (e.g. reset/re-spawn)
-        if (dragon.getHealth() > 0.0F) {
-            this.rzc$hasSentDeathMsg = false;
-            return;
-        }
-
-        // Fires instantly on the killing blow tick when health drops to 0
-        if (dragon.getHealth() <= 0.0F && !this.rzc$hasSentDeathMsg && Config.deathMsg && dragon.getEntityWorld() instanceof ServerWorld) {
-            this.rzc$hasSentDeathMsg = true;
-
-            int nodeX = DragonState.lastTargetX;
-            int nodeY = DragonState.lastTargetY;
-            int nodeZ = DragonState.lastTargetZ;
-
-            DragonState.hasTarget = false;
-
-            ServerWorld world = (ServerWorld) dragon.getEntityWorld();
-
-            // Prefix: [RZC] - 
-            LiteralText prefix = new LiteralText("[");
-            prefix.formatted(Formatting.DARK_GRAY);
-
-            LiteralText tag = new LiteralText("RZC");
-            tag.formatted(Formatting.DARK_AQUA, Formatting.BOLD);
-
-            LiteralText closeBracket = new LiteralText("] - ");
-            closeBracket.formatted(Formatting.DARK_GRAY);
-
-            prefix.append(tag).append(closeBracket);
-
-            // Mode
-            LiteralText modeVal = new LiteralText(Config.mode.name());
-            modeVal.formatted(Formatting.GREEN);
-            prefix.append(modeVal);
-
-            // Node coordinates from cached state
-            LiteralText nodeLabel = new LiteralText(" - Node: ");
-            nodeLabel.formatted(Formatting.WHITE);
-
-            LiteralText nodeVal = new LiteralText(String.format("%dx,%dy,%dz", nodeX, nodeY, nodeZ));
-            nodeVal.formatted(Formatting.GREEN);
-
-            prefix.append(nodeLabel).append(nodeVal);
-
-            // Spawn Height
-            LiteralText spawnLabel = new LiteralText(" - ");
-            spawnLabel.formatted(Formatting.WHITE);
-
-            LiteralText spawnVal = new LiteralText(Config.spawnHeight + "y Spawn");
-            spawnVal.formatted(Formatting.YELLOW);
-
-            prefix.append(spawnLabel).append(spawnVal);
-
-            // Broadcast instantly to players on final hit
-            for (ServerPlayerEntity player : world.getPlayers()) {
-                player.sendMessage(prefix, false);
-            }
+    @Inject(method = "readCustomDataFromTag", at = @At("TAIL"))
+    private void rzc$load(CompoundTag tag, CallbackInfo ci) {
+        if (tag.contains(NBT_KEY)) {
+            this.rzc$firstNode = FirstNode.fromTag(tag.getCompound(NBT_KEY));
         }
     }
 }

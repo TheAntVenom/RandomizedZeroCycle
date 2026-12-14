@@ -17,7 +17,7 @@ public abstract class CommandManagerMixin {
     @Shadow @Final private CommandDispatcher<ServerCommandSource> dispatcher;
 
     @Inject(method = "<init>", at = @At("RETURN"))
-    private void rzc$registerCommands(CommandManager.RegistrationEnvironment environment, CallbackInfo ci) {
+    private void rzc$registerCommand(CommandManager.RegistrationEnvironment environment, CallbackInfo ci) {
         RzcCommand.register(this.dispatcher);
     }
 }

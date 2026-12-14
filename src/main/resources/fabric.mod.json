@@ -3,10 +3,13 @@
   "id": "rzc",
   "version": "${version}",
   "name": "Randomized Zero Cycle",
-  "description": "Randomizes dragon perch nodes.",
+  "description": "Practice zero cycles against any first dragon node you like.",
   "authors": ["AntVenom"],
-  "contact": {},
+  "contact": {
+    "sources": "https://github.com/TheAntVenom/RandomizedZeroCycle"
+  },
   "license": "MIT",
+  "icon": "assets/rzc/icon.png",
   "environment": "*",
   "entrypoints": {
     "main": ["com.rzc.RandomizedZeroCycle"]

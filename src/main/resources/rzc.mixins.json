@@ -6,9 +6,14 @@
     "CommandManagerMixin",
     "EnderDragonEntityMixin",
     "EnderDragonFightMixin",
-    "EnderDragonHoldingPatternMixin"
+    "HoldingPatternPhaseMixin"
   ],
-  "client": [],
+  "client": [
+    "client.ClientPlayNetworkHandlerMixin",
+    "client.CommandSuggestorMixin",
+    "client.ParticleManagerAccessor",
+    "client.SuggestionWindowMixin"
+  ],
   "injectors": {
     "defaultRequire": 1
   }
